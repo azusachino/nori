@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - **Feedback from an agent.** `POST /v1/practice/attempts/{id}/feedback` accepts `{ feedback, source }` and saves it without calling a model, for any exercise type. Attempts carry `feedbackSource` (migration `0002`), and `<NoriPractice />` shows who wrote the feedback.
 - **One-way sync (`POST /v1/practice/import`, `bun run sync`).** Copies practice attempts to another sidecar with their original times, so the review schedule stays the same. Text edited on the target is never overwritten (migration `0003` records the last imported version). Dry run by default and safe to repeat. Deploy the target sidecar first.
