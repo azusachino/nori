@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Feedback from an agent.** `POST /v1/practice/attempts/{id}/feedback` accepts `{ feedback, source }` and saves it without calling a model, for any exercise type. Attempts carry `feedbackSource` (migration `0002`), and `<NoriPractice />` shows who wrote the feedback.
+- **One-way sync (`POST /v1/practice/import`, `bun run sync`).** Copies practice attempts to another sidecar with their original times, so the review schedule stays the same. Text edited on the target is never overwritten (migration `0003` records the last imported version). Dry run by default and safe to repeat. Deploy the target sidecar first.
+
 ## 0.2.1
 
 - **Course-wide assessments pool every lesson.** `<NoriAssessment banks={[...]} />` keeps each bank's own `lessonKey` on its exercises, so lessons that reuse exercise keys (`q-1` in each) sample together instead of failing with "The sample pool lists an exercise twice". With `banks`, an explicit `lessonKey` prop now only fills in for a bank that names none; with a single `bank` or inline `exercises` it still sets the lesson. The sidecar already identified pool items by `(lessonKey, exerciseKey)`; a true duplicate is still rejected. `poolBankExercises` is exported from the component module for this rule.

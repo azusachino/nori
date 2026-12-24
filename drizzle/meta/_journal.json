@@ -15,6 +15,20 @@
       "when": 1795225506192,
       "tag": "0001_review_covering_index",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798115423936,
+      "tag": "0002_feedback_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798115646788,
+      "tag": "0003_import_base_version",
+      "breakpoints": true
     }
   ]
 }

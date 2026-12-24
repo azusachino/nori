@@ -42,6 +42,8 @@ export type PracticeAttempt = {
   grading: 'deterministic' | 'unscored'
   feedback: string
   advisory: boolean
+  /** Who wrote supplied feedback, such as `claude`; empty for the sidecar's model, missing on an older sidecar. */
+  feedbackSource?: string
   ownerNote: string
   version: number
   createdAt: number
@@ -1154,7 +1156,7 @@ export function formatAttemptsAsMarkdown(input: {
     lines.push(`**Prompt:** ${attempt.exerciseSnapshot.prompt}`, '')
     lines.push('**Attempt:**', '', attempt.answer, '')
     if (attempt.feedback) {
-      lines.push('**Advisory feedback (AI):**', '', attempt.feedback, '')
+      lines.push(`**Advisory feedback (${attempt.feedbackSource || 'AI'}):**`, '', attempt.feedback, '')
     }
     if (attempt.ownerNote) {
       lines.push('**Correction / takeaway:**', '', attempt.ownerNote, '')

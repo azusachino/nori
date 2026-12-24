@@ -172,8 +172,10 @@ function reviewRows(orm: SidecarOrm, courseKey: string | null, now: number, only
     grading: r.grading as 'deterministic' | 'unscored',
     feedback: r.feedback as string,
     advisory: r.advisory as number,
+    feedbackSource: r.feedback_source as string,
     ownerNote: r.owner_note as string,
     version: r.version as number,
+    importedVersion: r.imported_version as number | null,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
     attemptCount: r.attempt_count as number,
@@ -201,6 +203,7 @@ function rowToAttempt(row: typeof practiceAttempts.$inferSelect): PracticeAttemp
     grading: row.grading,
     feedback: row.feedback,
     advisory: Boolean(row.advisory),
+    feedbackSource: row.feedbackSource,
     ownerNote: row.ownerNote,
     version: row.version,
     createdAt: row.createdAt,
@@ -450,7 +453,7 @@ export function buildRecallDigest(
       }
       if (latest.feedback) {
         const oneLineFb = latest.feedback.replace(/\s+/g, ' ').trim()
-        lines.push(`  - **Advisory AI feedback:** ${oneLineFb}`)
+        lines.push(`  - **Advisory ${latest.feedbackSource ? `feedback from ${latest.feedbackSource}` : 'AI feedback'}:** ${oneLineFb}`)
       }
     }
     lines.push('')

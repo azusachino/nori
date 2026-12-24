@@ -53,6 +53,7 @@
     "start": "bun run src/sidecar-server.ts",
     "sidecar": "bun run src/sidecar-server.ts",
     "digest": "bun run src/cli/digest.ts",
+    "sync": "bun run src/cli/sync.ts",
     "build": "bun run build:sdk",
     "build:sdk": "rm -rf dist/sdk && tsc -p tsconfig.sdk.json",
     "db:generate": "drizzle-kit generate",
