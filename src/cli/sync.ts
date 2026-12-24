@@ -126,7 +126,7 @@ export function formatSyncReport(r: SyncReport): string {
   const lines = [
     r.applied ? `Synced ${r.attempts} attempt(s): ${counts}.` : `Dry run, nothing written. ${r.attempts} attempt(s): ${counts}. Add --apply to send them.`,
   ]
-  if (r.kept.length) lines.push(`Edited on both sides, so the target's text was kept where they differ: ${r.kept.join(', ')}`)
+  if (r.kept.length) lines.push(`Feedback or note differs from the target, so the target's text was kept: ${r.kept.join(', ')}`)
   if (r.conflicts.length) lines.push(`Not synced, the target has a different answer under the same id: ${r.conflicts.join(', ')}`)
   for (const { id, error } of r.rejected) lines.push(`Not synced, ${id}: ${error}`)
   if (r.assessmentsNotSynced || r.tutorTurnsNotSynced) {

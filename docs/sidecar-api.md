@@ -57,7 +57,7 @@ All responses are JSON. `GET` endpoints set `Cache-Control: no-store`.
   - Supplied feedback (feature `supplied-feedback`): with `{ feedback, source, expectedVersion? }` the text (up to 20,000 characters) is saved as given, for any exercise type, and no model is called. `source` names the author (lowercase letters, digits and hyphens, such as `claude`) and is returned as `feedbackSource`; it is empty for feedback from the configured model.
 - `POST <basePath>/v1/practice/import` (feature `practice-import`) — copies 1 to 100 full attempts from another sidecar (1 MB body limit), keeping `id`, times, grade, feedback and notes. Times later than this sidecar's clock are brought back to it. `dryRun: true` returns the same result and writes nothing. Returns `{ inserted, updated, unchanged, kept, conflicts, rejected }`:
   - An attempt not edited here since its last import takes the incoming feedback and note, cleared text included.
-  - An attempt edited here only has its empty fields filled. Where both sides have different text, this sidecar's text stays and the id is listed in `kept`.
+  - An attempt edited here only has its empty fields filled, and only by an edit made since its last import, so text cleared here stays cleared. Where both sides have different text, this sidecar's text stays and the id is listed in `kept`. An id is also listed when the sender's copy is no newer but differs, as after restoring an old backup.
   - An id already used here for a different exercise or answer is left alone and listed in `conflicts`.
   - An attempt that cannot be read is listed in `rejected` with the reason; the others are still imported.
 - `POST <basePath>/v1/practice/attempts/{attemptId}/correct` — records or updates `ownerNote` with `expectedVersion` (`409` on conflict).
@@ -116,4 +116,4 @@ An agent such as Claude can tutor in a chat and keep the record here, with no mo
 bun run sync --to https://nori.example/api/nori/v1 --course computer-science/aws-sap --apply
 ```
 
-Answer exercises on one machine only: nothing is copied back. Assessments and tutor messages are not copied; the command says how many stay behind. The target must list `practice-import` in `/v1/health`, so upgrade it first. Feedback or a note written on the target is never overwritten: the command lists the attempts where the two sides differ.
+Answer exercises on one machine only: nothing is copied back. Assessments and tutor messages are not copied; the command says how many stay behind. The target must list `practice-import` in `/v1/health`, so upgrade it first. Once an attempt has been edited on the target, sync never overwrites its feedback or note, even if only one of them was edited there; the command lists the attempts where both sides have different text.

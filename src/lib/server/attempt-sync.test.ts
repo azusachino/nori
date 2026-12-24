@@ -148,6 +148,39 @@ describe('one-way sync', () => {
     expect(await get(server, id)).toMatchObject({ feedback: 'Server feedback.', ownerNote: 'From the phone.' })
   })
 
+  test('text cleared on the server stays cleared until there is a new local edit', async () => {
+    const local = sidecar(DAY)
+    const server = sidecar(DAY)
+    const { id } = await answer(local, 'q-2', written, 'x')
+    await local.call(`/practice/attempts/${id}/correct`, { ownerNote: 'Typo.' })
+    const older = await get(local, id)
+    await sync(local, server, '--apply')
+    const clear = () => server.call(`/practice/attempts/${id}/correct`, { ownerNote: '' })
+    await clear()
+    expect(await sync(local, server, '--apply')).toMatchObject({ updated: 0, unchanged: 1, kept: [] })
+    expect((await get(server, id)).ownerNote).toBe('')
+    // A new local edit is sent once; clearing it again sticks too, and so does a replay of the older copy.
+    await local.call(`/practice/attempts/${id}/correct`, { ownerNote: 'Fixed.' })
+    expect(await sync(local, server, '--apply')).toMatchObject({ updated: 1 })
+    expect((await get(server, id)).ownerNote).toBe('Fixed.')
+    await clear()
+    await sync(local, server, '--apply')
+    await server.call('/practice/import', { attempts: [older] })
+    expect((await get(server, id)).ownerNote).toBe('')
+  })
+
+  test('reports text left behind when the local copy went back to an older version', async () => {
+    const local = sidecar(DAY)
+    const server = sidecar(DAY)
+    const { id } = await answer(local, 'q-2', written, 'x')
+    const backup = await get(local, id)
+    await local.call(`/practice/attempts/${id}/correct`, { ownerNote: 'One.' })
+    await sync(local, server, '--apply')
+    const res = await server.call('/practice/import', { attempts: [{ ...backup, ownerNote: 'After restore.', version: 1 }] })
+    expect(res.data).toMatchObject({ unchanged: 1, kept: [id] })
+    expect((await get(server, id)).ownerNote).toBe('One.')
+  })
+
   test('replaces and clears text that was not edited on the server', async () => {
     const local = sidecar(DAY)
     const server = sidecar(DAY)

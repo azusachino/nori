@@ -22,7 +22,7 @@ export type ImportResult = {
   inserted: number
   updated: number
   unchanged: number
-  /** Ids edited on both sides: this sidecar's text was kept where the two differ. */
+  /** Ids whose text here differs from the incoming text, and was kept. */
   kept: string[]
   /** Ids already used here for a different exercise or answer; left alone. */
   conflicts: string[]
@@ -90,20 +90,34 @@ function parseAttempt(raw: unknown, now: number): AttemptRow | string {
 function merge(stored: AttemptRow, row: AttemptRow): { set: Partial<AttemptRow> | null; kept: boolean } {
   if (stored.version === stored.importedVersion) {
     // Not edited here since the last import: the incoming copy replaces it, cleared text included.
-    if (row.version <= stored.version) return { set: null, kept: false }
+    if (row.version <= stored.version) {
+      // Nothing newer. Text that still differs means the sender went back to an older copy: say so.
+      return { set: null, kept: row.feedback !== stored.feedback || row.ownerNote !== stored.ownerNote }
+    }
     const { feedback, advisory, feedbackSource, ownerNote, version, importedVersion, updatedAt } = row
     return { set: { feedback, advisory, feedbackSource, ownerNote, version, importedVersion, updatedAt }, kept: false }
   }
-  // Edited here: fill what is empty, and never replace text.
+  // Edited here: never replace text.
+  const differs = (mine: string, theirs: string) => mine !== '' && theirs !== '' && mine !== theirs
+  const kept = differs(stored.feedback, row.feedback) || differs(stored.ownerNote, row.ownerNote)
+  // Empty fields are filled only by an edit made since the last import, so text cleared here stays cleared.
+  if (stored.importedVersion !== null && row.version <= stored.importedVersion) return { set: null, kept }
   const set: Partial<AttemptRow> = {}
   if (!stored.feedback && row.feedback) {
     Object.assign(set, { feedback: row.feedback, advisory: 1, feedbackSource: row.feedbackSource })
   }
   if (!stored.ownerNote && row.ownerNote) set.ownerNote = row.ownerNote
-  const differs = (mine: string, theirs: string) => mine !== '' && theirs !== '' && mine !== theirs
-  const kept = differs(stored.feedback, row.feedback) || differs(stored.ownerNote, row.ownerNote)
   if (!Object.keys(set).length) return { set: null, kept }
-  return { set: { ...set, version: stored.version + 1, updatedAt: Math.max(stored.updatedAt, row.updatedAt) }, kept }
+  return {
+    set: {
+      ...set,
+      // Strictly above importedVersion, so the row still counts as edited here.
+      version: Math.max(stored.version, row.version) + 1,
+      importedVersion: row.version,
+      updatedAt: Math.max(stored.updatedAt, row.updatedAt),
+    },
+    kept,
+  }
 }
 
 /**
