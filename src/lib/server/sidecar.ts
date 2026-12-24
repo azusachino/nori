@@ -3,6 +3,7 @@ import { and, asc, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/bun-sqlite'
 import { createHash } from 'node:crypto'
 import { complete, completeStream, ModelError } from './ai'
+import { handleAttemptImport } from './attempt-import'
 import { setting } from './config'
 import { INVALID_VIEW_ERROR, parseListView, readJson } from './input'
 import { practiceAttempts, sidecarSchema } from './schema'
@@ -11,7 +12,7 @@ import type { StreamFn } from './tutor'
 
 export const SIDECAR_API_VERSION = 1
 /** Optional endpoints added within v1; a client checks for one before using it. */
-export const SIDECAR_FEATURES = ['tutor-stream', 'progress', 'assessment-sample']
+export const SIDECAR_FEATURES = ['tutor-stream', 'progress', 'assessment-sample', 'supplied-feedback', 'practice-import']
 
 export type SidecarExerciseType = 'multiple_choice' | 'multiple_select' | 'cloze' | 'written' | 'code'
 
@@ -107,6 +108,7 @@ export type PracticeAttempt = {
   grading: 'deterministic' | 'unscored'
   feedback: string
   advisory: boolean
+  feedbackSource: string
   ownerNote: string
   version: number
   createdAt: number
@@ -126,7 +128,10 @@ export type SidecarOptions = {
 const COURSE_KEY_RE = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/
 const LESSON_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
 const EXERCISE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Names the author of supplied feedback, such as `claude`. */
+export const FEEDBACK_SOURCE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
 
 export function validateCourseKey(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -248,6 +253,7 @@ export const practiceAttemptSummaryColumns = {
   grading: practiceAttempts.grading,
   hasFeedback: sql<number>`${practiceAttempts.feedback} <> ''`,
   advisory: practiceAttempts.advisory,
+  feedbackSource: practiceAttempts.feedbackSource,
   ownerNote: practiceAttempts.ownerNote,
   version: practiceAttempts.version,
   createdAt: practiceAttempts.createdAt,
@@ -265,7 +271,7 @@ export function toPracticeAttemptSummary(
   return { ...row, hasFeedback: Boolean(row.hasFeedback), advisory: Boolean(row.advisory) }
 }
 
-function toPracticeAttempt(row: PracticeAttemptRow): PracticeAttempt {
+export function toPracticeAttempt(row: PracticeAttemptRow): PracticeAttempt {
   return {
     id: row.id,
     courseKey: row.courseKey,
@@ -278,6 +284,7 @@ function toPracticeAttempt(row: PracticeAttemptRow): PracticeAttempt {
     grading: row.grading,
     feedback: row.feedback,
     advisory: Boolean(row.advisory),
+    feedbackSource: row.feedbackSource,
     ownerNote: row.ownerNote,
     version: row.version,
     createdAt: row.createdAt,
@@ -475,6 +482,8 @@ export function createSidecarApi(database: Database, options: SidecarOptions = {
       return Response.json({ attempt: toPracticeAttempt(row) }, { status: 201 })
     }
 
+    if (subPath === '/v1/practice/import' && request.method === 'POST') return handleAttemptImport(orm, request, now())
+
     const attemptGetMatch = subPath.match(/^\/v1\/practice\/attempts\/([^/]+)$/)
     if (attemptGetMatch && request.method === 'GET') {
       const attemptId = attemptGetMatch[1]!
@@ -498,7 +507,7 @@ export function createSidecarApi(database: Database, options: SidecarOptions = {
 
       if (action === 'feedback') {
         const body = request.headers.get('content-type')?.toLowerCase().startsWith('application/json')
-          ? ((await readJson(request, 8192)) as Record<string, unknown> | null)
+          ? ((await readJson(request, 131072)) as Record<string, unknown> | null)
           : {}
         if (body === null || typeof body !== 'object' || Array.isArray(body)) {
           return Response.json({ error: 'Provide a valid JSON request body.' }, { status: 400 })
@@ -507,8 +516,16 @@ export function createSidecarApi(database: Database, options: SidecarOptions = {
         if (expectedVersion === null) {
           return Response.json({ error: 'expectedVersion must be a non-negative integer.' }, { status: 400 })
         }
+        // Feedback written by the caller (an agent tutoring in a chat) is saved without a model call.
+        const supplied = body.feedback !== undefined
+        if (supplied && (typeof body.feedback !== 'string' || !body.feedback.trim() || body.feedback.length > 20000)) {
+          return Response.json({ error: 'feedback must be a non-empty string up to 20,000 characters.' }, { status: 400 })
+        }
+        if (supplied && (typeof body.source !== 'string' || !FEEDBACK_SOURCE_RE.test(body.source))) {
+          return Response.json({ error: 'Name who wrote the feedback in source, such as "claude".' }, { status: 400 })
+        }
         const snapshot = JSON.parse(existing.exerciseSnapshot) as ExerciseSnapshot
-        if (isDeterministicExerciseType(snapshot.type)) {
+        if (!supplied && isDeterministicExerciseType(snapshot.type)) {
           return Response.json({ error: 'Deterministic exercise results do not need advisory feedback.' }, { status: 409 })
         }
         if (expectedVersion !== undefined && expectedVersion !== existing.version) {
@@ -520,7 +537,9 @@ export function createSidecarApi(database: Database, options: SidecarOptions = {
         const observedVersion = existing.version
         let feedbackText: string
         try {
-          feedbackText = await completeFn(practiceAdvisoryPrompt(snapshot, existing.answer))
+          feedbackText = supplied
+            ? (body.feedback as string).trim()
+            : await completeFn(practiceAdvisoryPrompt(snapshot, existing.answer))
         } catch (error) {
           return Response.json(
             { error: error instanceof ModelError ? error.message : 'Model provider request failed.' },
@@ -535,7 +554,13 @@ export function createSidecarApi(database: Database, options: SidecarOptions = {
           }
           const ts = now()
           tx.update(practiceAttempts)
-            .set({ feedback: feedbackText, advisory: 1, version: sql`${practiceAttempts.version} + 1`, updatedAt: ts })
+            .set({
+              feedback: feedbackText,
+              advisory: 1,
+              feedbackSource: supplied ? (body.source as string) : '',
+              version: sql`${practiceAttempts.version} + 1`,
+              updatedAt: ts,
+            })
             .where(and(eq(practiceAttempts.id, attemptId), eq(practiceAttempts.version, observedVersion)))
             .run()
           const next = tx.select().from(practiceAttempts).where(eq(practiceAttempts.id, attemptId)).get()!

@@ -14,6 +14,8 @@ export const practiceAttempts = sqliteTable(
     grading: text('grading', { enum: ['deterministic', 'unscored'] }).notNull(),
     feedback: text('feedback').notNull().default(''),
     advisory: integer('advisory').notNull().default(0),
+    /** Who wrote the feedback when a client supplied it (e.g. `claude`); empty for the configured model. */
+    feedbackSource: text('feedback_source').notNull().default(''),
     ownerNote: text('owner_note').notNull().default(''),
     version: integer('version').notNull().default(0),
     createdAt: integer('created_at').notNull(),

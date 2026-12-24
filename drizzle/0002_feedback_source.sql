@@ -1,0 +1,1 @@
+ALTER TABLE `practice_attempts` ADD `feedback_source` text DEFAULT '' NOT NULL;

@@ -46,7 +46,7 @@ All responses are JSON. `GET` endpoints set `Cache-Control: no-store`.
 
 ### Health
 
-- `GET <basePath>/v1/health` → `{ "ok": true, "apiVersion": 1, "llmConfigured": true, "features": ["tutor-stream", "progress", "assessment-sample"] }`. `features` lists optional endpoints added within v1; a client checks it before calling one, and treats a missing `features` (an older sidecar) as none.
+- `GET <basePath>/v1/health` → `{ "ok": true, "apiVersion": 1, "llmConfigured": true, "features": ["tutor-stream", "progress", "assessment-sample", "supplied-feedback", "practice-import"] }`. `features` lists optional endpoints added within v1; a client checks it before calling one, and treats a missing `features` (an older sidecar) as none.
 
 ### Practice
 
@@ -54,6 +54,8 @@ All responses are JSON. `GET` endpoints set `Cache-Control: no-store`.
 - `GET <basePath>/v1/practice/attempts/{attemptId}` — returns one attempt in full (`{ attempt }`, `404` if unknown).
 - `POST <basePath>/v1/practice/attempts` — records an attempt immediately (64 KB body limit), grading `multiple_choice` deterministically (`correct: 1 | 0`) and storing `written`/`code` as `grading: "unscored"`, `correct: null`. An optional client-generated `id` (UUID) makes the call idempotent: repeating it returns the stored attempt (`200`) instead of inserting a second one (`409` if that id belongs to another exercise or a different answer).
 - `POST <basePath>/v1/practice/attempts/{attemptId}/feedback` — requests advisory LLM feedback (`advisory: true`) for a `written` or `code` attempt outside SQLite transactions with pre/post `version` optimistic concurrency (`409` on conflict, `502` on provider failure).
+  - Supplied feedback (feature `supplied-feedback`): with `{ feedback, source, expectedVersion? }` the text (up to 20,000 characters) is saved as given, for any exercise type, and no model is called. `source` names the author (lowercase letters, digits and hyphens, such as `claude`) and is returned as `feedbackSource`; it is empty for feedback from the configured model.
+- `POST <basePath>/v1/practice/import` (feature `practice-import`) — copies 1 to 100 full attempts from another sidecar (1 MB body limit), keeping `id`, `createdAt`, `updatedAt`, feedback and notes. The grade and `contentHash` are recomputed. One invalid attempt rejects the whole call (`400`). Returns `{ inserted, updated, unchanged, conflicts }`. For an id already stored, the newer `updatedAt` wins, an empty incoming feedback or note never erases a stored one, and an id with a different exercise or answer is listed in `conflicts` and left alone.
 - `POST <basePath>/v1/practice/attempts/{attemptId}/correct` — records or updates `ownerNote` with `expectedVersion` (`409` on conflict).
 
 ### Assessments
@@ -91,3 +93,23 @@ History sent to the model: the system prompt, the lesson text with the selected 
 ### Progress
 
 - `GET <basePath>/v1/progress?courseKey=<key>` (feature `progress`) — per-lesson progress, aggregated in SQLite over the review queue's per-exercise scoring, so `exercisesDue` agrees with `/v1/review`. Returns `{ courseKey, serverNow, totals, lessons }`. Each lesson is `{ lessonKey, exercisesAttempted, exercisesCorrect, exercisesIncorrect, exercisesDue, attempts, lastActivityAt }`, ordered by `lessonKey`. `totals` has the same counts without `lessonKey`. Correct and incorrect count exercises whose latest attempt was graded that way; open-ended exercises count as attempted only. Only lessons with attempts are listed.
+
+## Tutoring from an agent
+
+An agent such as Claude can tutor in a chat and keep the record here, with no model configured:
+
+1. Read `GET /v1/progress` and `GET /v1/review?onlyDue=1` for the course to choose what to ask.
+2. Record each answer the learner gives with `POST /v1/practice/attempts`, in the learner's own words, with a new `id`.
+3. Save feedback with `POST /v1/practice/attempts/{attemptId}/feedback` and a `source`.
+
+`ownerNote` belongs to the learner: write it only with text they gave.
+
+## Syncing to another sidecar
+
+`bun run sync` copies practice attempts one way, from a local database to another sidecar. It is a dry run without `--apply`, and running it again is safe:
+
+```sh
+bun run sync --to https://nori.example/api/nori/v1 --course computer-science/aws-sap --apply
+```
+
+Answer exercises on one machine only: nothing is copied back. Assessments and tutor turns are not copied; the command says how many assessments stay behind. The target must list `practice-import` in `/v1/health`, so upgrade it first. An edited note replaces the target's older one, but clearing a note or feedback locally does not clear it on the target.

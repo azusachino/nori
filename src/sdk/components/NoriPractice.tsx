@@ -651,7 +651,9 @@ export function NoriPractice({
                         <div className="nori-feedback">
                           <div className="nori-feedback__header">
                             <IconSparkles />
-                            <strong>Advisory AI feedback</strong>
+                            <strong>
+                              {full.feedbackSource ? `Advisory feedback from ${full.feedbackSource}` : 'Advisory AI feedback'}
+                            </strong>
                           </div>
                           <div className="nori-attempt__answer">{renderRichText(full.feedback)}</div>
                         </div>
