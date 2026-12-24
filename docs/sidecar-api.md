@@ -55,7 +55,11 @@ All responses are JSON. `GET` endpoints set `Cache-Control: no-store`.
 - `POST <basePath>/v1/practice/attempts` — records an attempt immediately (64 KB body limit), grading `multiple_choice` deterministically (`correct: 1 | 0`) and storing `written`/`code` as `grading: "unscored"`, `correct: null`. An optional client-generated `id` (UUID) makes the call idempotent: repeating it returns the stored attempt (`200`) instead of inserting a second one (`409` if that id belongs to another exercise or a different answer).
 - `POST <basePath>/v1/practice/attempts/{attemptId}/feedback` — requests advisory LLM feedback (`advisory: true`) for a `written` or `code` attempt outside SQLite transactions with pre/post `version` optimistic concurrency (`409` on conflict, `502` on provider failure).
   - Supplied feedback (feature `supplied-feedback`): with `{ feedback, source, expectedVersion? }` the text (up to 20,000 characters) is saved as given, for any exercise type, and no model is called. `source` names the author (lowercase letters, digits and hyphens, such as `claude`) and is returned as `feedbackSource`; it is empty for feedback from the configured model.
-- `POST <basePath>/v1/practice/import` (feature `practice-import`) — copies 1 to 100 full attempts from another sidecar (1 MB body limit), keeping `id`, `createdAt`, `updatedAt`, feedback and notes. The grade and `contentHash` are recomputed. One invalid attempt rejects the whole call (`400`). Returns `{ inserted, updated, unchanged, conflicts }`. For an id already stored, the newer `updatedAt` wins, an empty incoming feedback or note never erases a stored one, and an id with a different exercise or answer is listed in `conflicts` and left alone.
+- `POST <basePath>/v1/practice/import` (feature `practice-import`) — copies 1 to 100 full attempts from another sidecar (1 MB body limit), keeping `id`, times, grade, feedback and notes. Times later than this sidecar's clock are brought back to it. `dryRun: true` returns the same result and writes nothing. Returns `{ inserted, updated, unchanged, kept, conflicts, rejected }`:
+  - An attempt not edited here since its last import takes the incoming feedback and note, cleared text included.
+  - An attempt edited here only has its empty fields filled. Where both sides have different text, this sidecar's text stays and the id is listed in `kept`.
+  - An id already used here for a different exercise or answer is left alone and listed in `conflicts`.
+  - An attempt that cannot be read is listed in `rejected` with the reason; the others are still imported.
 - `POST <basePath>/v1/practice/attempts/{attemptId}/correct` — records or updates `ownerNote` with `expectedVersion` (`409` on conflict).
 
 ### Assessments
@@ -106,10 +110,10 @@ An agent such as Claude can tutor in a chat and keep the record here, with no mo
 
 ## Syncing to another sidecar
 
-`bun run sync` copies practice attempts one way, from a local database to another sidecar. It is a dry run without `--apply`, and running it again is safe:
+`bun run sync` copies practice attempts one way, from a local database to another sidecar. Without `--apply` it is a dry run: it sends the attempts, and the target reports what would change without writing anything. Running it again is safe:
 
 ```sh
 bun run sync --to https://nori.example/api/nori/v1 --course computer-science/aws-sap --apply
 ```
 
-Answer exercises on one machine only: nothing is copied back. Assessments and tutor turns are not copied; the command says how many assessments stay behind. The target must list `practice-import` in `/v1/health`, so upgrade it first. An edited note replaces the target's older one, but clearing a note or feedback locally does not clear it on the target.
+Answer exercises on one machine only: nothing is copied back. Assessments and tutor messages are not copied; the command says how many stay behind. The target must list `practice-import` in `/v1/health`, so upgrade it first. Feedback or a note written on the target is never overwritten: the command lists the attempts where the two sides differ.

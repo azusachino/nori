@@ -112,33 +112,79 @@ describe('one-way sync', () => {
     expect(await get(server, id)).toMatchObject({ feedback: 'Good.', feedbackSource: 'claude', createdAt: DAY })
   })
 
-  test('never erases a note written on the server', async () => {
+  /** One synced attempt, then a note written on the server. */
+  async function editedOnServer(localNote: string) {
     const local = sidecar(DAY)
-    const server = sidecar(2 * DAY)
+    const server = sidecar(DAY)
     const { id } = await answer(local, 'q-2', written, 'x')
+    if (localNote) await local.call(`/practice/attempts/${id}/correct`, { ownerNote: localNote })
     await sync(local, server, '--apply')
-    await server.call(`/practice/attempts/${id}/correct`, { ownerNote: 'Written on the phone.' })
-    // Server copy newer than the local one: left alone.
-    expect(await sync(local, server, '--apply')).toMatchObject({ unchanged: 1 })
-    // Local copy newer, but with no note: the feedback arrives and the server's note stays.
-    local.state.clock = 3 * DAY
-    server.state.clock = 3 * DAY
-    await local.call(`/practice/attempts/${id}/feedback`, { feedback: 'Good.', source: 'claude' })
-    expect(await sync(local, server, '--apply')).toMatchObject({ updated: 1 })
-    expect(await get(server, id)).toMatchObject({ feedback: 'Good.', ownerNote: 'Written on the phone.' })
+    server.state.clock = 2 * DAY
+    await server.call(`/practice/attempts/${id}/correct`, { ownerNote: 'From the phone.' })
+    return { local, server, id }
+  }
+  const addFeedback = (s: Sidecar, id: string, feedback = 'Good.') =>
+    s.call(`/practice/attempts/${id}/feedback`, { feedback, source: 'claude' })
+
+  // The local edit falls before or after the server's: clocks must not decide.
+  for (const clock of [1.5 * DAY, 3 * DAY]) {
+    test(`a stale local note never replaces a server note, and new feedback still arrives (clock ${clock / DAY})`, async () => {
+      const { local, server, id } = await editedOnServer('Old note.')
+      local.state.clock = clock
+      await addFeedback(local, id)
+      const report = await sync(local, server, '--apply')
+      expect(report).toMatchObject({ updated: 1, kept: [id] })
+      expect(formatSyncReport(report)).toContain(id)
+      expect(await get(server, id)).toMatchObject({ feedback: 'Good.', feedbackSource: 'claude', ownerNote: 'From the phone.' })
+      expect(await sync(local, server, '--apply')).toMatchObject({ updated: 0, unchanged: 1 })
+    })
+  }
+
+  test('feedback written on the server is kept over different local feedback', async () => {
+    const { local, server, id } = await editedOnServer('')
+    await addFeedback(server, id, 'Server feedback.')
+    await addFeedback(local, id, 'Local feedback.')
+    expect(await sync(local, server, '--apply')).toMatchObject({ updated: 0, kept: [id] })
+    expect(await get(server, id)).toMatchObject({ feedback: 'Server feedback.', ownerNote: 'From the phone.' })
   })
 
-  test('is a dry run without --apply, filters by course, and reports assessments left behind', async () => {
+  test('replaces and clears text that was not edited on the server', async () => {
+    const local = sidecar(DAY)
+    const server = sidecar(DAY)
+    const { id } = await answer(local, 'q-2', written, 'x')
+    for (const ownerNote of ['One.', 'Two.', '']) {
+      await local.call(`/practice/attempts/${id}/correct`, { ownerNote })
+      await sync(local, server, '--apply')
+      expect((await get(server, id)).ownerNote).toBe(ownerNote)
+    }
+  })
+
+  test('the dry run counts what would change and writes nothing; other data left behind is reported', async () => {
     const local = sidecar(DAY)
     const server = sidecar(DAY)
     const { id } = await answer(local, 'q-1', mcq, 'RAG')
     await local.call('/assessments', { courseKey: COURSE, title: 't', mode: 'untimed', items: [{ exerciseKey: 'q-1', exerciseSnapshot: mcq }] })
+    const tutor = await local.call('/tutor', { courseKey: COURSE, lessonKey: '09-ai', lessonTitle: 't', lessonText: 'text', message: 'Why?' })
+    expect(tutor.status).toBe(200)
     const report = await sync(local, server)
-    expect(report).toMatchObject({ applied: false, attempts: 1, assessmentsNotSynced: 1 })
-    expect(formatSyncReport(report)).toContain('Dry run')
-    expect(formatSyncReport(report)).toContain('1 assessment(s) stay on this machine')
+    expect(report).toMatchObject({ applied: false, attempts: 1, inserted: 1, assessmentsNotSynced: 1, tutorTurnsNotSynced: 2 })
+    expect(formatSyncReport(report)).toContain('Dry run, nothing written')
+    expect(formatSyncReport(report)).toContain('1 assessment(s) and 2 tutor message(s)')
     expect((await server.call(`/practice/attempts/${id}`)).status).toBe(404)
     expect(await sync(local, server, '--course', 'other/course', '--apply')).toMatchObject({ attempts: 0, inserted: 0 })
+  })
+
+  test('a wrong clock on either side does not block the sync', async () => {
+    const local = sidecar(9 * DAY)
+    const server = sidecar(5 * DAY)
+    const ahead = await answer(local, 'q-1', mcq, 'RAG')
+    local.state.clock = 4 * DAY
+    const back = await answer(local, 'q-2', written, 'x')
+    local.state.clock = 3 * DAY
+    await addFeedback(local, back.id)
+    expect(await sync(local, server, '--apply')).toMatchObject({ inserted: 2, rejected: [] })
+    expect((await get(server, ahead.id)).createdAt).toBe(5 * DAY)
+    expect(await get(server, back.id)).toMatchObject({ createdAt: 4 * DAY, updatedAt: 4 * DAY, feedback: 'Good.' })
   })
 
   test('refuses an older sidecar before sending anything', async () => {
@@ -164,26 +210,31 @@ describe('one-way sync', () => {
 })
 
 describe('import validation', () => {
-  test('rejects the whole call when one attempt is invalid', async () => {
+  test('rejects an unreadable attempt by id and still imports the others', async () => {
     const local = sidecar(DAY)
     const server = sidecar(DAY)
     const good = await answer(local, 'q-1', mcq, 'RAG')
-    for (const bad of [{ createdAt: 9 * DAY, updatedAt: 9 * DAY }, { updatedAt: 1 }, { answer: 'Neither' }, { id: 'x' }, { feedbackSource: 'Not Valid' }]) {
-      const res = await server.call('/practice/import', { attempts: [good, { ...good, id: crypto.randomUUID(), ...bad }] })
-      expect(res.status).toBe(400)
-      expect(res.data.error).toStartWith('attempts[1]')
-    }
-    expect((await server.call(`/practice/attempts/${good.id}`)).status).toBe(404)
+    const bad = [{ createdAt: 0 }, { answer: '' }, { correct: null }, { feedbackSource: 'Not Valid' }].map((change) => ({
+      ...good,
+      id: crypto.randomUUID(),
+      ...change,
+    }))
+    const res = await server.call('/practice/import', { attempts: [...bad, { ...good, id: 'x' }, good] })
+    expect(res.data).toMatchObject({ inserted: 1 })
+    expect(res.data.rejected.map((r: { id: string }) => r.id)).toEqual([...bad.map((b) => b.id), 'x'])
+    expect((await server.call(`/practice?courseKey=${COURSE}`)).data.attempts).toHaveLength(1)
+    expect((await server.call('/practice/import', { attempts: [] })).status).toBe(400)
   })
 
-  test('recomputes the grade and hash, and reports a reused id as a conflict', async () => {
+  test('keeps the recorded grade, and reports a reused id as a conflict', async () => {
     const local = sidecar(DAY)
     const server = sidecar(DAY)
     const wrong = await answer(local, 'q-1', mcq, 'Guardrails')
-    await server.call('/practice/import', { attempts: [{ ...wrong, correct: 1, contentHash: 'forged' }] })
-    expect(await get(server, wrong.id)).toMatchObject({ correct: 0, contentHash: wrong.contentHash })
+    // As if an older grader had accepted it: the copy keeps the grade the schedule was built on.
+    await server.call('/practice/import', { attempts: [{ ...wrong, correct: 1 }] })
+    expect((await get(server, wrong.id)).correct).toBe(1)
     const res = await server.call('/practice/import', { attempts: [{ ...wrong, answer: 'RAG' }] })
-    expect(res.data).toEqual({ inserted: 0, updated: 0, unchanged: 0, conflicts: [wrong.id] })
+    expect(res.data).toMatchObject({ inserted: 0, updated: 0, unchanged: 0, conflicts: [wrong.id] })
     expect((await get(server, wrong.id)).answer).toBe('Guardrails')
   })
 })

@@ -18,6 +18,8 @@ export const practiceAttempts = sqliteTable(
     feedbackSource: text('feedback_source').notNull().default(''),
     ownerNote: text('owner_note').notNull().default(''),
     version: integer('version').notNull().default(0),
+    /** The `version` last copied in by an import; differs from `version` once the row is edited here. Null if never imported. */
+    importedVersion: integer('imported_version'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
